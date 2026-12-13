@@ -15,9 +15,10 @@ public class QdrantService
         var host = config["Qdrant:Host"] ?? "localhost";
         var apiKey = config["Qdrant:ApiKey"];
         var useHttps = config.GetValue<bool>("Qdrant:UseHttps");
+        var port = config.GetValue<int>("Qdrant:Port", 6334);
 
-       _client = new QdrantClient(host, 6334, https: useHttps,
-       apiKey: string.IsNullOrEmpty(apiKey) ? null : apiKey);
+        _client = new QdrantClient(host, port, https: useHttps,
+            apiKey: string.IsNullOrEmpty(apiKey) ? null : apiKey);
 
     }
 
