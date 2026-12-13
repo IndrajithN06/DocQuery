@@ -8,15 +8,15 @@ primary_region = "iad"
   source = "qdrant_data"
   destination = "/qdrant/storage"
 
-# Expose gRPC on port 443 (Fly.io shared IPs only route 80/443)
-# handlers = ["tls", "http"] terminates TLS and passes HTTP/2 (gRPC) to internal port
+# gRPC port 6334 exposed via dedicated IPv6 (free on Fly.io)
+# No TLS handlers - plain gRPC over TCP (Qdrant does not serve TLS by default)
 [[services]]
   protocol = "tcp"
   internal_port = 6334
 
   [[services.ports]]
-    port = 443
-    handlers = ["tls"]
+    port = 6334
+    handlers = []
 
 [env]
   QDRANT__SERVICE__GRPC_PORT = "6334"
