@@ -57,7 +57,7 @@ public class QdrantService
         {
             var body = new { field_name = "documentId", field_schema = "keyword" };
             var r = await _http.PutAsJsonAsync(
-                $"/collections/{CollectionName}/field-index", body, _json);
+                $"/collections/{CollectionName}/index", body, _json);
             r.EnsureSuccessStatusCode();
         }
 
@@ -65,7 +65,7 @@ public class QdrantService
         {
             var body = new { field_name = "userId", field_schema = "keyword" };
             var r = await _http.PutAsJsonAsync(
-                $"/collections/{CollectionName}/field-index", body, _json);
+                $"/collections/{CollectionName}/index", body, _json);
             r.EnsureSuccessStatusCode();
         }
     }
