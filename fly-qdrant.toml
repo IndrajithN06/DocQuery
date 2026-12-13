@@ -16,7 +16,7 @@ primary_region = "iad"
 
   [[services.ports]]
     port = 443
-    handlers = ["tls", "http"]
+    handlers = ["tls"]
 
 [env]
   QDRANT__SERVICE__GRPC_PORT = "6334"
