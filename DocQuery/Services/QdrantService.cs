@@ -1,153 +1,153 @@
-﻿using Qdrant.Client;
-using Qdrant.Client.Grpc;
+﻿using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using DocQuery.Models;
 
 namespace DocQuery.Services;
 
 public class QdrantService
 {
-    private readonly QdrantClient _client;
-
+    private readonly HttpClient _http;
     private const string CollectionName = "docquery_documents";
+
+    private static readonly JsonSerializerOptions _json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
 
     public QdrantService(IConfiguration config)
     {
         var host = config["Qdrant:Host"] ?? "localhost";
-        var apiKey = config["Qdrant:ApiKey"];
+        var port = config.GetValue<int>("Qdrant:Port", 6333);
         var useHttps = config.GetValue<bool>("Qdrant:UseHttps");
-        var port = config.GetValue<int>("Qdrant:Port", 6334);
+        var scheme = useHttps ? "https" : "http";
+        var apiKey = config["Qdrant:ApiKey"];
 
-        _client = new QdrantClient(host, port, https: useHttps,
-            apiKey: string.IsNullOrEmpty(apiKey) ? null : apiKey);
+        _http = new HttpClient
+        {
+            BaseAddress = new Uri($"{scheme}://{host}:{port}")
+        };
 
+        if (!string.IsNullOrEmpty(apiKey))
+            _http.DefaultRequestHeaders.Add("api-key", apiKey);
     }
 
     public async Task CreateCollectionAsync()
     {
-        // Step 1: Check whether the collection exists
-        var collections = await _client.ListCollectionsAsync();
+        var collectionsResp = await _http.GetFromJsonAsync<QdrantCollectionsResult>(
+            "/collections", _json);
 
-        if (!collections.Contains(CollectionName))
+        bool exists = collectionsResp?.Result?.Collections
+            .Any(c => c.Name == CollectionName) ?? false;
+
+        if (!exists)
         {
-            // Step 2: Create the collection if missing
-            await _client.CreateCollectionAsync(
-                CollectionName,
-                new VectorParams
-                {
-                    Size = 768,
-                    Distance = Distance.Cosine
-                });
+            var body = new { vectors = new { size = 768, distance = "Cosine" } };
+            var r = await _http.PutAsJsonAsync($"/collections/{CollectionName}", body, _json);
+            r.EnsureSuccessStatusCode();
         }
 
-        // Step 3: Get collection information
-        var collectionInfo =
-            await _client.GetCollectionInfoAsync(CollectionName);
+        var infoResp = await _http.GetFromJsonAsync<QdrantCollectionInfoResult>(
+            $"/collections/{CollectionName}", _json);
 
-        // Step 4: Check whether the documentId index exists
-        if (!collectionInfo.PayloadSchema.ContainsKey("documentId"))
+        var schema = infoResp?.Result?.PayloadSchema ?? [];
+
+        if (!schema.ContainsKey("documentId"))
         {
-            // Step 5: Create the index if missing
-            await _client.CreatePayloadIndexAsync(
-                CollectionName,
-                "documentId",
-                PayloadSchemaType.Keyword
-            );
+            var body = new { field_name = "documentId", field_schema = "keyword" };
+            var r = await _http.PutAsJsonAsync(
+                $"/collections/{CollectionName}/field-index", body, _json);
+            r.EnsureSuccessStatusCode();
         }
 
-        if (!collectionInfo.PayloadSchema.ContainsKey("userId"))
+        if (!schema.ContainsKey("userId"))
         {
-            await _client.CreatePayloadIndexAsync(
-                CollectionName,
-                "userId",
-                PayloadSchemaType.Keyword
-            );
+            var body = new { field_name = "userId", field_schema = "keyword" };
+            var r = await _http.PutAsJsonAsync(
+                $"/collections/{CollectionName}/field-index", body, _json);
+            r.EnsureSuccessStatusCode();
         }
     }
 
     public async Task ResetCollectionAsync()
     {
-        await _client.DeleteCollectionAsync(CollectionName);
+        await _http.DeleteAsync($"/collections/{CollectionName}");
 
-        await _client.CreateCollectionAsync(
-            CollectionName,
-            new VectorParams
-            {
-                Size = 768,
-                Distance = Distance.Cosine
-            });
+        var body = new { vectors = new { size = 768, distance = "Cosine" } };
+        var r = await _http.PutAsJsonAsync($"/collections/{CollectionName}", body, _json);
+        r.EnsureSuccessStatusCode();
     }
 
     public async Task InsertDocumentAsync(
-    ulong id,
-    float[] embedding,
-    string text,
-    string documentName,
-    int pageNumber,
-    Guid documentId,
-    string userId)
+        ulong id,
+        float[] embedding,
+        string text,
+        string documentName,
+        int pageNumber,
+        Guid documentId,
+        string userId)
     {
-        var point = new PointStruct
+        var body = new
         {
-            Id = new PointId
+            points = new[]
             {
-                Num = id
-            },
-            Vectors = embedding,
-            Payload =
-        {
-            ["text"] = text,
-            ["document"] = documentName,
-            ["pageNumber"]= pageNumber,
-            ["documentId"]= documentId.ToString(),
-            ["userId"] = userId
-        }
+                new
+                {
+                    id = id,
+                    vector = embedding,
+                    payload = new Dictionary<string, object>
+                    {
+                        ["text"] = text,
+                        ["document"] = documentName,
+                        ["pageNumber"] = pageNumber,
+                        ["documentId"] = documentId.ToString(),
+                        ["userId"] = userId
+                    }
+                }
+            }
         };
-
-        await _client.UpsertAsync(
-            CollectionName,
-            new[]
-            {
-            point
-            });
+        var r = await _http.PutAsJsonAsync($"/collections/{CollectionName}/points", body, _json);
+        r.EnsureSuccessStatusCode();
     }
-
 
     public async Task<List<DocumentList>> GetAllDocumentsAsync(string userId)
     {
         var uniqueDocuments = new Dictionary<string, string>();
-
-        PointId offset = default;
+        ulong? offset = null;
 
         while (true)
         {
-            var result = await _client.ScrollAsync(
-                collectionName: CollectionName,
-                limit: 100,
-                offset: offset,
-                filter: BuildFilter(userId)
-            );
-
-            foreach (var point in result.Result)
+            var body = new
             {
-                if (point.Payload.TryGetValue("document", out var documentValue) &&
-                    point.Payload.TryGetValue("documentId", out var documentIdValue))
-                {
-                    var documentName = documentValue.StringValue;
-                    var documentId = documentIdValue.StringValue;
+                filter = BuildFilter(userId),
+                limit = 100,
+                with_payload = true,
+                with_vector = false,
+                offset
+            };
 
-                    if (!uniqueDocuments.ContainsKey(documentId))
-                    {
-                        uniqueDocuments[documentId] = documentName;
-                    }
+            var resp = await _http.PostAsJsonAsync(
+                $"/collections/{CollectionName}/points/scroll", body, _json);
+            resp.EnsureSuccessStatusCode();
+
+            var scrollResult = await resp.Content.ReadFromJsonAsync<QdrantScrollResult>(_json);
+            if (scrollResult?.Result == null) break;
+
+            foreach (var point in scrollResult.Result.Points)
+            {
+                if (point.Payload.TryGetValue("document", out var docEl) &&
+                    point.Payload.TryGetValue("documentId", out var docIdEl))
+                {
+                    var docName = docEl.GetString() ?? "";
+                    var docId = docIdEl.GetString() ?? "";
+                    if (!uniqueDocuments.ContainsKey(docId))
+                        uniqueDocuments[docId] = docName;
                 }
             }
 
-            if (result.NextPageOffset == null)
-            {
-                break;
-            }
-
-            offset = result.NextPageOffset;
+            if (scrollResult.Result.NextPageOffset == null) break;
+            offset = scrollResult.Result.NextPageOffset;
         }
 
         return uniqueDocuments
@@ -158,41 +158,42 @@ public class QdrantService
             })
             .ToList();
     }
+
     public async Task<List<SearchResult>> SearchAsync(
         float[] queryEmbedding,
         ulong limit = 3,
         string documentId = "",
         string userId = "")
     {
-        var results = await _client.SearchAsync(
-            CollectionName,
-            queryEmbedding,
-            filter: BuildFilter(userId, documentId),
-            limit: limit);
+        var body = new
+        {
+            vector = queryEmbedding,
+            filter = BuildFilter(userId, documentId),
+            limit,
+            with_payload = true
+        };
 
-        return results
-            .Select(result =>
+        var resp = await _http.PostAsJsonAsync(
+            $"/collections/{CollectionName}/points/search", body, _json);
+        resp.EnsureSuccessStatusCode();
+
+        var searchResult = await resp.Content.ReadFromJsonAsync<QdrantSearchResult>(_json);
+
+        return (searchResult?.Result ?? [])
+            .Select(r =>
             {
-                var text = result.Payload.TryGetValue("text", out var textValue)
-                    ? textValue.StringValue
-                    : string.Empty;
-
-                var document = result.Payload.TryGetValue("document", out var documentValue)
-                    ? documentValue.StringValue
-                    : string.Empty;
-
-                var pageNumber = result.Payload.TryGetValue(
-                    "pageNumber",
-                    out var pageNumberValue)
-                    ? pageNumberValue.IntegerValue
-                    : 0;
+                r.Payload.TryGetValue("text", out var textEl);
+                r.Payload.TryGetValue("document", out var docEl);
+                r.Payload.TryGetValue("pageNumber", out var pageEl);
 
                 return new SearchResult
                 {
-                    Text = text,
-                    Document = document,
-                    Score = result.Score,
-                    PageNumber = (int)pageNumber
+                    Text = textEl.GetString() ?? "",
+                    Document = docEl.GetString() ?? "",
+                    Score = r.Score,
+                    PageNumber = pageEl.ValueKind == JsonValueKind.Number
+                        ? pageEl.GetInt32()
+                        : 0
                 };
             })
             .ToList();
@@ -200,46 +201,65 @@ public class QdrantService
 
     public async Task<bool> DocumentBelongsToUserAsync(Guid documentId, string userId)
     {
-        var result = await _client.ScrollAsync(
-            collectionName: CollectionName,
-            filter: BuildFilter(userId, documentId.ToString()),
-            limit: 1,
-            offset: default);
+        var body = new
+        {
+            filter = BuildFilter(userId, documentId.ToString()),
+            limit = 1,
+            with_payload = false,
+            with_vector = false
+        };
+        var resp = await _http.PostAsJsonAsync(
+            $"/collections/{CollectionName}/points/scroll", body, _json);
+        resp.EnsureSuccessStatusCode();
 
-        return result.Result.Count > 0;
+        var result = await resp.Content.ReadFromJsonAsync<QdrantScrollResult>(_json);
+        return result?.Result?.Points.Count > 0;
     }
 
     public async Task DeleteDocumentAsync(Guid documentId, string userId)
     {
-        await _client.DeleteAsync(
-            CollectionName,
-            BuildFilter(userId, documentId.ToString()));
+        var body = new { filter = BuildFilter(userId, documentId.ToString()) };
+        var r = await _http.PostAsJsonAsync(
+            $"/collections/{CollectionName}/points/delete", body, _json);
+        r.EnsureSuccessStatusCode();
     }
 
-    private static Filter BuildFilter(string userId, string? documentId = null)
+    private static object BuildFilter(string userId, string? documentId = null)
     {
-        var filter = new Filter();
-        filter.Must.Add(new Condition
+        var must = new List<object>
         {
-            Field = new FieldCondition
-            {
-                Key = "userId",
-                Match = new Match { Keyword = userId }
-            }
-        });
+            new { key = "userId", match = new { value = userId } }
+        };
 
         if (!string.IsNullOrWhiteSpace(documentId))
-        {
-            filter.Must.Add(new Condition
-            {
-                Field = new FieldCondition
-                {
-                    Key = "documentId",
-                    Match = new Match { Keyword = documentId }
-                }
-            });
-        }
+            must.Add(new { key = "documentId", match = new { value = documentId } });
 
-        return filter;
+        return new { must };
     }
+
+    // ── Response shapes ──────────────────────────────────────────────────────
+
+    private record QdrantCollectionsResult(QdrantCollectionsList? Result);
+    private record QdrantCollectionsList(List<QdrantCollectionItem> Collections);
+    private record QdrantCollectionItem(string Name);
+
+    private record QdrantCollectionInfoResult(QdrantCollectionInfo? Result);
+    private record QdrantCollectionInfo(
+        [property: JsonPropertyName("payload_schema")]
+        Dictionary<string, JsonElement> PayloadSchema);
+
+    private record QdrantScrollResult(QdrantScrollData? Result);
+    private record QdrantScrollData(
+        List<QdrantPoint> Points,
+        [property: JsonPropertyName("next_page_offset")]
+        ulong? NextPageOffset);
+    private record QdrantPoint(
+        ulong Id,
+        Dictionary<string, JsonElement> Payload);
+
+    private record QdrantSearchResult(List<QdrantScoredPoint>? Result);
+    private record QdrantScoredPoint(
+        ulong Id,
+        float Score,
+        Dictionary<string, JsonElement> Payload);
 }
