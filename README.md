@@ -2,6 +2,8 @@
 
 DocQuery is an AI-powered document question-answering application built around a Retrieval-Augmented Generation (RAG) pipeline. Users authenticate with Supabase, upload PDF documents, select a document, and ask questions whose answers are grounded in the document's retrieved content.
 
+**Live demo:** https://doc-query-blue.vercel.app/ (the API runs on a free instance, so the first request after a quiet period can take about a minute).
+
 The current application consists of:
 
 - An Angular 19 standalone frontend.
@@ -91,6 +93,9 @@ The backend never accepts a frontend-supplied `userId` for authorization. It der
 - Document deletion that removes matching chunks using both `user_id` and `document_id`.
 - Automatic document-list refresh after upload and deletion.
 - Selected-document state shared between the document library and chat UI.
+- Waits and retries when Gemini returns a rate limit (up to 5 attempts per request).
+- Removes partially indexed documents when an upload fails.
+- Health endpoint and a scheduled ping that keeps the database active.
 - Responsive Angular UI with login, signup, upload, document library, deletion, empty states, loading states, and source display.
 
 ## RAG pipeline
@@ -104,6 +109,8 @@ The backend never accepts a frontend-supplied `userId` for authorization. It der
 5. The configured `ILlmService` generates a 768-dimensional embedding for each chunk.
 6. `SupabaseVectorService` stores each vector with `content`, `document_name`, `page_number`, `document_id`, and `user_id` columns.
 7. The Angular document state refreshes and displays the new document.
+
+Chunks are embedded one at a time. The Gemini free tier limits embedding requests per minute (100 when this was written), so a large PDF pauses and resumes, and can take several minutes to index.
 
 ### Question answering
 
@@ -316,13 +323,34 @@ For local or hosted environments, prefer environment variables or a secret manag
 The repository currently supports this deployment shape:
 
 - The ASP.NET Core API can be built with `DocQuery/Dockerfile`. The container listens on the platform-provided `PORT` value and defaults to port `8080`.
+- The Angular frontend is hosted on Vercel at https://doc-query-blue.vercel.app/.
+- The API is hosted on Render and redeploys automatically on each push to `main`. Its health check path is `/api/health`.
 - The production Angular environment points its API base URL at `https://docquery-api.onrender.com/api`, indicating the intended/current hosted API endpoint.
 - Supabase provides the hosted authentication project and JWT issuer.
 - Supabase Postgres also stores the vectors; set `Supabase:SecretKey` in the deployment environment.
-- No frontend hosting configuration is committed, so the repository does not establish a specific Angular hosting provider.
 - In non-Development API environments, the configured LLM implementation is `GeminiService` and requires `Gemini:ApiKey` through secure deployment configuration.
 
-The repository does not contain a frontend hosting workflow, or an infrastructure-as-code deployment definition. Those should be configured by the deployment environment rather than inferred from the application source.
+Hosting settings live in the Render, Vercel, and Supabase dashboards; there is no infrastructure-as-code definition.
+
+### Deploy your own copy
+
+1. Run `supabase/schema.sql` in your Supabase project's SQL Editor.
+2. Set `Supabase__SecretKey`, `Gemini__ApiKey`, and `Cors__Origins__0` (your frontend URL) on the API host. Point `Supabase:Url` in `appsettings.json` at your project.
+3. Set the API URL and Supabase publishable key in `docquery-ui/environment.ts`.
+4. Set the health check path to `/api/health`.
+5. Change the URL in `.github/workflows/keep-alive.yml` to your API.
+
+### Keep-alive
+
+`.github/workflows/keep-alive.yml` calls `/api/health` every two days and fails if Supabase is unreachable. GitHub disables scheduled workflows in a public repository after 60 days without activity; re-enable it from the Actions tab.
+
+### Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| `/api/health` reports `supabase: unreachable` | The Supabase project is not paused, the secret key is set, and `schema.sql` has been run. |
+| Upload returns 429 | The Gemini limit was still exceeded after retries. Try later or use a smaller PDF. |
+| Browser shows a CORS error | Check the API logs first, because a server crash also appears as a CORS error. |
 
 ## Future improvements
 
@@ -331,14 +359,15 @@ The following are not currently implemented and are possible next steps:
 - Add automated backend integration tests for JWT ownership, cross-user access, RAG authorization, and deletion.
 - Add frontend tests for upload refresh, deletion refresh, selection clearing, and interceptor behavior.
 - Add background processing and progress reporting for large PDFs.
+- Batch and queue embeddings for large uploads.
 - Add upload size limits, rate limiting, and more formal API error responses.
 - Add streaming LLM responses.
 - Add retrieval evaluation, relevance metrics, and a regression dataset.
 - Add hybrid keyword/vector retrieval or reranking.
-- Add observability, structured logs, tracing, and operational health checks.
+- Add observability, structured logs, and tracing.
 - Add conversation history and multi-turn chat state.
 - Add a database backup and retention strategy.
-- Add a frontend deployment workflow and environment substitution strategy.
+- Add environment substitution for the frontend build.
 
 ## Learning goals
 
