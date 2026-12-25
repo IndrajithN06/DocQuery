@@ -12,19 +12,19 @@ public class DocumentController : ControllerBase
     private readonly PdfService _pdfService;
     private readonly TextChunker _textChunker;
     private readonly ILlmService _llmService;
-    private readonly QdrantService _qdrantService;
+    private readonly SupabaseVectorService _vectorStore;
     private readonly ICurrentUserService _currentUser;
 
     public DocumentController(
         PdfService pdfService,
         TextChunker textChunker,
-        QdrantService qdrantService,
+        SupabaseVectorService vectorStore,
         ILlmService llmService,
         ICurrentUserService currentUser)
     {
         _pdfService = pdfService;
         _textChunker=textChunker;
-        _qdrantService = qdrantService;
+        _vectorStore = vectorStore;
         _llmService = llmService;
         _currentUser = currentUser;
 
@@ -52,8 +52,6 @@ public class DocumentController : ControllerBase
         // 2. Split pages into chunks
         var chunks = _textChunker.ChunkPages(pages);
 
-        var startId = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-
         Guid documentId = Guid.NewGuid();
         var userId = _currentUser.UserId;
 
@@ -65,8 +63,7 @@ public class DocumentController : ControllerBase
             var embedding =
                 await _llmService.GenerateEmbeddingAsync(chunk.Text);
 
-            await _qdrantService.InsertDocumentAsync(
-                id: startId + (ulong)i,
+            await _vectorStore.InsertDocumentAsync(
                 embedding: embedding,
                 text: chunk.Text,
                 documentName: file.FileName,
@@ -88,7 +85,7 @@ public class DocumentController : ControllerBase
     [HttpGet("list-documents")]
     public async Task<IActionResult> List()
     {
-        var documents = await _qdrantService.GetAllDocumentsAsync(_currentUser.UserId);
+        var documents = await _vectorStore.GetAllDocumentsAsync(_currentUser.UserId);
         return Ok(documents);
     }
 
@@ -97,12 +94,12 @@ public class DocumentController : ControllerBase
     {
         var userId = _currentUser.UserId;
 
-        if (!await _qdrantService.DocumentBelongsToUserAsync(documentId, userId))
+        if (!await _vectorStore.DocumentBelongsToUserAsync(documentId, userId))
         {
             return NotFound();
         }
 
-        await _qdrantService.DeleteDocumentAsync(documentId, userId);
+        await _vectorStore.DeleteDocumentAsync(documentId, userId);
         return NoContent();
     }
 }

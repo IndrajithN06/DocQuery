@@ -7,7 +7,7 @@ The current application consists of:
 - An Angular 19 standalone frontend.
 - An ASP.NET Core .NET 8 Web API.
 - Supabase Auth for signup, login, logout, and access JWTs.
-- Qdrant for vector storage, payload metadata, filtering, and similarity search.
+- Supabase Postgres with pgvector for vector storage, filtering, and similarity search.
 - PdfPig for PDF text extraction.
 - Ollama for local development inference.
 - Gemini hosted chat and embedding inference outside the Development environment.
@@ -40,9 +40,9 @@ Angular UI
           │                    │
           └─────────┬──────────┘
                     ▼
-                  Qdrant
-       vectors + document/chunk payloads
-       filtered by userId/documentId
+             Supabase pgvector
+       vectors + document/chunk rows
+       filtered by user_id/document_id
                     │
                     ▼
            relevant document chunks
@@ -69,7 +69,7 @@ ASP.NET Core JwtBearer validation
         ↓
 sub claim → current authenticated user ID
         ↓
-user-specific document and Qdrant access
+user-specific document access
 ```
 
 The backend never accepts a frontend-supplied `userId` for authorization. It derives the current user from the validated JWT `sub` claim through `ICurrentUserService`.
@@ -83,17 +83,15 @@ The backend never accepts a frontend-supplied `userId` for authorization. It der
 - PDF upload with text extraction through PdfPig.
 - Page-aware text chunking with a 1,000-character chunk size and 200-character overlap.
 - Embedding generation for document chunks and questions.
-- Qdrant vector similarity search with a top-three result limit for RAG.
+- pgvector cosine similarity search with a top-three result limit for RAG.
 - User-specific document ownership using the authenticated Supabase user ID.
-- `userId` stored on every newly-created Qdrant chunk payload.
+- `userId` stored on every document chunk row.
 - Document listing restricted to the signed-in user.
 - Ownership checks before RAG queries and document deletion.
-- Document deletion that removes matching Qdrant chunks using both `userId` and `documentId`.
+- Document deletion that removes matching chunks using both `user_id` and `document_id`.
 - Automatic document-list refresh after upload and deletion.
 - Selected-document state shared between the document library and chat UI.
 - Responsive Angular UI with login, signup, upload, document library, deletion, empty states, loading states, and source display.
-
-Existing Qdrant chunks without a `userId` payload are intentionally excluded from user-specific listing, search, and deletion operations. This prevents legacy data from being assigned to the wrong user; such documents need to be re-uploaded or migrated separately if they should become available.
 
 ## RAG pipeline
 
@@ -104,7 +102,7 @@ Existing Qdrant chunks without a `userId` payload are intentionally excluded fro
 3. `PdfService` extracts text page by page.
 4. `TextChunker` creates overlapping chunks while preserving page numbers.
 5. The configured `ILlmService` generates a 768-dimensional embedding for each chunk.
-6. `QdrantService` stores each vector with `text`, `document`, `pageNumber`, `documentId`, and `userId` payload fields.
+6. `SupabaseVectorService` stores each vector with `content`, `document_name`, `page_number`, `document_id`, and `user_id` columns.
 7. The Angular document state refreshes and displays the new document.
 
 ### Question answering
@@ -114,7 +112,7 @@ Existing Qdrant chunks without a `userId` payload are intentionally excluded fro
 3. The API obtains the authenticated user ID from `HttpContext.User` through `ICurrentUserService`.
 4. If a document ID is supplied, the API verifies that the document belongs to that user.
 5. The question is embedded using the configured LLM provider.
-6. Qdrant search is filtered by the authenticated `userId` and selected `documentId`.
+6. Vector search is filtered by the authenticated `userId` and selected `documentId`.
 7. The top relevant chunks are assembled into an instruction prompt.
 8. The LLM generates a grounded answer.
 9. The API returns the answer and distinct document/page sources, which Angular displays.
@@ -124,13 +122,14 @@ Existing Qdrant chunks without a `userId` payload are intentionally excluded fro
 - Supabase manages user authentication and issues access JWTs.
 - The Angular interceptor attaches the access token only to requests matching the configured API origin and `/api` path.
 - ASP.NET Core uses `AddJwtBearer` with the Supabase authority and validates issuer, audience, lifetime, and signing key.
-- Document, RAG, chat, embedding, and Qdrant controllers are protected with `[Authorize]`.
+- Document, RAG, chat, embedding, and Supabase controllers are protected with `[Authorize]`.
 - The authenticated user ID is derived from the validated JWT, never from request data supplied by Angular.
-- Uploads write the authenticated user ID into every Qdrant chunk.
-- Lists and searches apply a `userId` payload filter.
+- Uploads write the authenticated user ID into every chunk row.
+- Lists and searches apply a `user_id` filter.
 - RAG checks document ownership before retrieving document-specific chunks.
 - Deletes require a matching authenticated `userId` and `documentId` filter.
-- The Supabase service-role/secret key is not used in the Angular frontend.
+- The Supabase secret key is used only by the API and never by the Angular frontend.
+- Row level security on `document_chunks` blocks browser keys.
 - Do not log or commit access tokens, API keys, private keys, or other credentials.
 
 ## API endpoints
@@ -141,12 +140,13 @@ All endpoints are under `/api` and require an authenticated bearer token.
 | --- | --- |
 | `POST /api/Document/upload` | Upload and index a PDF for the current user. |
 | `GET /api/Document/list-documents` | List documents belonging to the current user. |
-| `DELETE /api/Document/{documentId}` | Delete an owned document and its Qdrant chunks. |
+| `DELETE /api/Document/{documentId}` | Delete an owned document and its chunks. |
 | `POST /api/Rag/ask` | Ask a question against the selected document. |
 | `POST /api/Chat` | Generate a general authenticated chat response. |
 | `POST /api/Embedding` | Generate an embedding through the configured LLM service. |
-| `POST /api/Qdrant/create-collection` | Ensure the Qdrant collection and payload indexes exist. |
-| `POST /api/Qdrant/search` | Perform an authenticated user-scoped vector search. |
+| `POST /api/Supabase/search` | Perform an authenticated user-scoped vector search. |
+
+`GET /api/health` needs no token and reports whether Supabase is reachable.
 
 Swagger/OpenAPI is enabled when the API runs in Development.
 
@@ -159,16 +159,16 @@ Swagger/OpenAPI is enabled when the API runs in Development.
 | ASP.NET Core | .NET 8 Web API backend. |
 | C# | API, services, document processing, and RAG implementation. |
 | Supabase Auth | Signup, login, logout, sessions, and JWT issuance. |
-| Qdrant.Client `1.19.0` | Qdrant collection, vector, payload, filter, and delete operations. |
+| Supabase Postgres + pgvector | Vector storage and similarity search over the REST API. |
 | PdfPig `0.1.15` | PDF text extraction. |
 | Semantic Kernel `1.79.0` | Backend LLM-related dependency. |
 | Semantic Kernel Ollama connector `1.79.0-alpha` | Ollama integration dependency. |
 | Ollama | Development chat and embedding inference. |
 | Gemini | Non-Development hosted chat and embedding inference. |
-| Docker | Local Qdrant and containerized API workflows. |
+| Docker | Containerized API workflows. |
 | RxJS | Angular HTTP and document-state observables. |
 
-SQL Server is not currently used by the repository. Document metadata is derived from Qdrant payloads; there is no separate relational document database or SQL migration in the current implementation.
+SQL Server is not currently used by the repository. Document metadata is stored with each chunk in Supabase Postgres. The schema is in `supabase/schema.sql`.
 
 ## Project structure
 
@@ -180,7 +180,7 @@ DocQuery/
 │   │   ├── ChatController.cs
 │   │   ├── DocumentController.cs
 │   │   ├── EmbeddingController.cs
-│   │   ├── QdrantController.cs
+│   │   ├── SupabaseController.cs
 │   │   └── RagController.cs
 │   ├── Models/
 │   │   ├── DocumentChunk.cs
@@ -195,7 +195,7 @@ DocQuery/
 │   │   ├── ILlmService.cs
 │   │   ├── OllamaService.cs
 │   │   ├── PdfService.cs
-│   │   ├── QdrantService.cs
+│   │   ├── SupabaseVectorService.cs
 │   │   ├── RagService.cs
 │   │   └── TextChunker.cs
 │   ├── Program.cs
@@ -231,23 +231,18 @@ DocQuery/
 
 - .NET 8 SDK.
 - Node.js and npm.
-- Docker Desktop.
+- A Supabase project.
 - Angular dependencies installed from `docquery-ui/package.json`.
 - Ollama for the Development LLM path.
 
-### Run Qdrant locally
+### Set up Supabase
 
-The Qdrant client uses `localhost` and gRPC port `6334` by default. Start Qdrant with both its REST and gRPC ports available:
+Run `supabase/schema.sql` once in the Supabase SQL Editor, then give the API the project secret key:
 
 ```bash
-docker run -d \
-  --name qdrant \
-  -p 6333:6333 \
-  -p 6334:6334 \
-  qdrant/qdrant
+dotnet user-secrets init --project DocQuery
+dotnet user-secrets set "Supabase:SecretKey" "<secret key>" --project DocQuery
 ```
-
-The API creates the `docquery_documents` collection if it does not exist and ensures keyword indexes for `documentId` and `userId`.
 
 ### Run Ollama for Development
 
@@ -307,16 +302,14 @@ The API reads the following configuration keys:
 | --- | --- |
 | `Supabase:Url` | Supabase project URL used for JWT authority validation. |
 | `Supabase:JwtAudience` | JWT audience; defaults to `authenticated`. |
-| `Qdrant:Host` | Qdrant host; defaults to `localhost`. |
-| `Qdrant:ApiKey` | Optional Qdrant API key for a secured Qdrant deployment. |
-| `Qdrant:UseHttps` | Whether the Qdrant client should use HTTPS. |
+| `Supabase:SecretKey` | Project secret key for database access; must be supplied as a secret. |
 | `Ollama:BaseUrl` | Optional Development Ollama base URL; defaults to localhost. |
 | `Gemini:ApiKey` | Required outside Development; must be supplied as a secret. |
 | `Gemini:ChatModel` | Optional hosted Gemini chat model override. |
 | `Gemini:EmbeddingModel` | Optional hosted Gemini embedding model override. |
 | `Cors:Origins` | Optional JSON array of allowed browser origins. |
 
-For local or hosted environments, prefer environment variables or a secret manager for private values. Never commit Gemini API keys, Qdrant private keys, database credentials, service-role keys, access tokens, private keys, or `.env` files containing secrets.
+For local or hosted environments, prefer environment variables or a secret manager for private values. Never commit Gemini API keys, database credentials, service-role keys, access tokens, private keys, or `.env` files containing secrets.
 
 ## Deployment
 
@@ -325,11 +318,11 @@ The repository currently supports this deployment shape:
 - The ASP.NET Core API can be built with `DocQuery/Dockerfile`. The container listens on the platform-provided `PORT` value and defaults to port `8080`.
 - The production Angular environment points its API base URL at `https://docquery-api.onrender.com/api`, indicating the intended/current hosted API endpoint.
 - Supabase provides the hosted authentication project and JWT issuer.
-- Qdrant is configurable through `Qdrant:Host`, `Qdrant:ApiKey`, and `Qdrant:UseHttps`, so production vector storage can be a secured hosted Qdrant deployment or another reachable Qdrant instance.
+- Supabase Postgres also stores the vectors; set `Supabase:SecretKey` in the deployment environment.
 - No frontend hosting configuration is committed, so the repository does not establish a specific Angular hosting provider.
 - In non-Development API environments, the configured LLM implementation is `GeminiService` and requires `Gemini:ApiKey` through secure deployment configuration.
 
-The repository does not contain a production Qdrant provider declaration, a frontend hosting workflow, or an infrastructure-as-code deployment definition. Those should be configured by the deployment environment rather than inferred from the application source.
+The repository does not contain a frontend hosting workflow, or an infrastructure-as-code deployment definition. Those should be configured by the deployment environment rather than inferred from the application source.
 
 ## Future improvements
 
@@ -344,7 +337,7 @@ The following are not currently implemented and are possible next steps:
 - Add hybrid keyword/vector retrieval or reranking.
 - Add observability, structured logs, tracing, and operational health checks.
 - Add conversation history and multi-turn chat state.
-- Add an explicit production Qdrant deployment configuration and backup/retention strategy.
+- Add a database backup and retention strategy.
 - Add a frontend deployment workflow and environment substitution strategy.
 
 ## Learning goals

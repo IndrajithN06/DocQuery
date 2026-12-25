@@ -1,4 +1,4 @@
-﻿using DocQuery.Services;
+using DocQuery.Services;
 using Microsoft.AspNetCore.Mvc;
 
 namespace DocQuery.Controllers;
@@ -6,32 +6,20 @@ namespace DocQuery.Controllers;
 [ApiController]
 [Microsoft.AspNetCore.Authorization.Authorize]
 [Route("api/[controller]")]
-public class QdrantController : ControllerBase
+public class SupabaseController : ControllerBase
 {
-    private readonly QdrantService _qdrantService;
+    private readonly SupabaseVectorService _vectorStore;
     private readonly ILlmService _llmService;
     private readonly ICurrentUserService _currentUser;
 
-    public QdrantController(
-        QdrantService qdrantService,
+    public SupabaseController(
+        SupabaseVectorService vectorStore,
         ILlmService llmService,
         ICurrentUserService currentUser)
     {
-        _qdrantService = qdrantService;
+        _vectorStore = vectorStore;
         _llmService = llmService;
         _currentUser = currentUser;
-    }
-
-    [HttpPost("create-collection")]
-    public async Task<IActionResult> CreateCollection()
-    {
-        await _qdrantService.CreateCollectionAsync();
-
-        return Ok(new
-        {
-            collection = "docquery_documents",
-            message = "Collection created successfully."
-        });
     }
 
     [HttpPost("search")]
@@ -42,7 +30,7 @@ public class QdrantController : ControllerBase
             await _llmService.GenerateEmbeddingAsync(request.Query);
 
         var results =
-            await _qdrantService.SearchAsync(
+            await _vectorStore.SearchAsync(
                 queryEmbedding,
                 request.Limit,
                 userId: _currentUser.UserId);
@@ -54,6 +42,6 @@ public class QdrantController : ControllerBase
     {
         public string Query { get; set; } = string.Empty;
 
-        public ulong Limit { get; set; } = 3;
+        public int Limit { get; set; } = 3;
     }
 }

@@ -5,14 +5,14 @@ namespace DocQuery.Services;
 public class RagService
 {
     private readonly ILlmService _llmService;
-    private readonly QdrantService _qdrantService;
+    private readonly SupabaseVectorService _vectorStore;
 
     public RagService(
         ILlmService llmService,
-        QdrantService qdrantService)
+        SupabaseVectorService vectorStore)
     {
         _llmService = llmService;
-        _qdrantService = qdrantService;
+        _vectorStore = vectorStore;
     }
 
     public async Task<RagResponse> AskAsync(string question, string documentId, string userId)
@@ -23,7 +23,7 @@ public class RagService
 
         // 2. Retrieve relevant chunks
         var searchResults =
-            await _qdrantService.SearchAsync(
+            await _vectorStore.SearchAsync(
                 queryEmbedding,
                 3,
                 documentId,

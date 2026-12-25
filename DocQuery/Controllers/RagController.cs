@@ -9,16 +9,16 @@ namespace DocQuery.Controllers;
 public class RagController : ControllerBase
 {
     private readonly RagService _ragService;
-    private readonly QdrantService _qdrantService;
+    private readonly SupabaseVectorService _vectorStore;
     private readonly ICurrentUserService _currentUser;
 
     public RagController(
         RagService ragService,
-        QdrantService qdrantService,
+        SupabaseVectorService vectorStore,
         ICurrentUserService currentUser)
     {
         _ragService = ragService;
-        _qdrantService = qdrantService;
+        _vectorStore = vectorStore;
         _currentUser = currentUser;
     }
 
@@ -31,7 +31,7 @@ public class RagController : ControllerBase
         if (!string.IsNullOrWhiteSpace(request.DocumentId))
         {
             if (!Guid.TryParse(request.DocumentId, out var documentId) ||
-                !await _qdrantService.DocumentBelongsToUserAsync(documentId, userId))
+                !await _vectorStore.DocumentBelongsToUserAsync(documentId, userId))
             {
                 return NotFound();
             }
